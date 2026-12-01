@@ -20,22 +20,25 @@ func EmitCreateShortLink(offline bool, part *api.ParticipationKey, state *algod.
 		loraNetwork = "localnet"
 	}
 
+	// Build the request bodies here, but send them from the returned command:
+	// bubbletea runs commands off the update loop, so a slow short link
+	// service doesn't freeze the UI.
+	httpPkg := state.HttpPkg
 	if offline {
-		res, err := participation.GetOfflineShortLink(state.HttpPkg, participation.OfflineShortLinkBody{
+		body := participation.OfflineShortLinkBody{
 			Account: part.Address,
 			Network: loraNetwork,
-		})
-		if err != nil {
-			return func() tea.Msg {
-				return err
-			}
 		}
 		return func() tea.Msg {
+			res, err := participation.GetOfflineShortLink(httpPkg, body)
+			if err != nil {
+				return err
+			}
 			return res
 		}
 	}
 
-	res, err := participation.GetOnlineShortLink(state.HttpPkg, participation.OnlineShortLinkBody{
+	body := participation.OnlineShortLinkBody{
 		Account:          part.Address,
 		VoteKeyB64:       base64.RawURLEncoding.EncodeToString(part.Key.VoteParticipationKey),
 		SelectionKeyB64:  base64.RawURLEncoding.EncodeToString(part.Key.SelectionParticipationKey),
@@ -44,13 +47,12 @@ func EmitCreateShortLink(offline bool, part *api.ParticipationKey, state *algod.
 		VoteLastValid:    part.Key.VoteLastValid,
 		KeyDilution:      part.Key.VoteKeyDilution,
 		Network:          loraNetwork,
-	})
-	if err != nil {
-		return func() tea.Msg {
-			return err
-		}
 	}
 	return func() tea.Msg {
+		res, err := participation.GetOnlineShortLink(httpPkg, body)
+		if err != nil {
+			return err
+		}
 		return res
 	}
 }
