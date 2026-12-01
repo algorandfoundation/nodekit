@@ -35,7 +35,7 @@ func Test_EmitCreateShortLink(t *testing.T) {
 
 		request, cmd := EmitCreateShortLink(offline, &key, state)
 		if cmd == nil || request == 0 {
-			t.Fatalf("offline=%v: want a numbered request and a command, got %d and %v", offline, request, cmd)
+			t.Fatalf("offline=%v: want a numbered request and a command, got %d and command=%v", offline, request, cmd != nil)
 		}
 		// The request must wait for the command: sending it here would block
 		// the UI's update loop.
@@ -62,6 +62,6 @@ func Test_EmitCreateShortLink(t *testing.T) {
 	}
 
 	if request, cmd := EmitCreateShortLink(false, nil, &algod.StateModel{}); request != 0 || cmd != nil {
-		t.Errorf("without a key: want 0 and no command, got %d and %v", request, cmd)
+		t.Errorf("without a key: want 0 and no command, got %d and command=%v", request, cmd != nil)
 	}
 }

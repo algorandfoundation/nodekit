@@ -25,11 +25,12 @@ func (m ViewModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m ViewModel) HandleMessage(msg tea.Msg) (*ViewModel, tea.Cmd) {
 	var cmd tea.Cmd
 	switch msg := msg.(type) {
-	// When the link response comes back, display this modal with the updated state
+	// The overlay hands over a short link answer once it has checked it is
+	// still wanted, and switches to this modal itself in the same update.
 	case participation.ShortLinkResponse:
 		m.Link = &msg
-		// Ensure the transaction modal is showing
-		return &m, app.EmitShowModal(app.TransactionModal)
+		m.UpdateState()
+		return &m, nil
 	// Handle keystroke interactions like cancel
 	case tea.KeyMsg:
 		switch msg.String() {

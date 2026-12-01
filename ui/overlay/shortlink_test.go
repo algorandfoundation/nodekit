@@ -37,11 +37,23 @@ func Test_ShortLinkAnswerShown(t *testing.T) {
 	if m.transactionModal.Link == nil || m.transactionModal.Link.Id != "ABCD1234" {
 		t.Fatalf("want the link on the transaction modal, got %v", m.transactionModal.Link)
 	}
-	if cmd == nil || cmd() != app.TransactionModal {
-		t.Error("want a command that shows the transaction modal")
+	if !m.Open || m.Type != app.TransactionModal {
+		t.Errorf("want the transaction modal showing, got open=%v type=%s", m.Open, m.Type)
+	}
+	if m.transactionModal.ATxn == nil || m.transactionModal.ATxn.Sender != mock.Keys[0].Address {
+		t.Error("want the transaction modal's state updated for the key")
 	}
 	if m.infoModal.PendingLink != 0 {
 		t.Error("the answered request should no longer be pending")
+	}
+	// The switch happens in this update. A show-modal command would land
+	// later, and could reopen the overlay after the user closed it.
+	if cmd != nil {
+		t.Errorf("want no follow-up command, got %v", cmd())
+	}
+	m, _ = m.HandleMessage(app.OverlayEventClose)
+	if m.Open {
+		t.Error("the overlay should stay closed after the answer")
 	}
 }
 
@@ -52,8 +64,15 @@ func Test_ShortLinkErrorShown(t *testing.T) {
 	if m.exceptionModal.Message != msg.Err.Error() {
 		t.Errorf("want the error on the exception modal, got %q", m.exceptionModal.Message)
 	}
-	if cmd == nil || cmd() != app.ExceptionModal {
-		t.Error("want a command that shows the exception modal")
+	if !m.Open || m.Type != app.ExceptionModal {
+		t.Errorf("want the exception modal showing, got open=%v type=%s", m.Open, m.Type)
+	}
+	if cmd != nil {
+		t.Errorf("want no follow-up command, got %v", cmd())
+	}
+	m, _ = m.HandleMessage(app.OverlayEventClose)
+	if m.Open {
+		t.Error("the overlay should stay closed after the error")
 	}
 }
 

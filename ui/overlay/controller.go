@@ -161,12 +161,17 @@ func (m ViewModel) HandleMessage(msg tea.Msg) (ViewModel, tea.Cmd) {
 			return m, nil
 		}
 		m.infoModal.PendingLink = 0
+		// Switch modals here, in this update, instead of returning a
+		// show-modal command: that command's message could land after the
+		// user closed the overlay or picked another key, and reopen it.
 		if msg.Err != nil {
-			m.exceptionModal, cmd = m.exceptionModal.HandleMessage(msg.Err)
-			return m, cmd
+			m.exceptionModal, _ = m.exceptionModal.HandleMessage(msg.Err)
+			m.SetType(app.ExceptionModal)
+			return m, nil
 		}
-		m.transactionModal, cmd = m.transactionModal.HandleMessage(msg.Link)
-		return m, cmd
+		m.transactionModal, _ = m.transactionModal.HandleMessage(msg.Link)
+		m.SetType(app.TransactionModal)
+		return m, nil
 
 	// Change the current modal
 	case app.ModalType:
