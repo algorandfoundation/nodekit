@@ -19,6 +19,9 @@ type ViewModel struct {
 	Prefix          string
 	Participation   *api.ParticipationKey
 	State           *algod.StateModel
+	// PendingLink is the number of the short link request this modal is
+	// waiting on, or 0. The overlay shows only that request's answer.
+	PendingLink uint64
 }
 
 func New(state *algod.StateModel) ViewModel {
@@ -38,6 +41,7 @@ func (m ViewModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m.HandleMessage(msg)
 }
 func (m ViewModel) HandleMessage(msg tea.Msg) (ViewModel, tea.Cmd) {
+	var cmd tea.Cmd
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		switch msg.String() {
@@ -49,11 +53,13 @@ func (m ViewModel) HandleMessage(msg tea.Msg) (ViewModel, tea.Cmd) {
 			}
 		case "r":
 			if !m.OfflineControls {
-				return m, app.EmitCreateShortLink(false, m.Participation, m.State)
+				m.PendingLink, cmd = app.EmitCreateShortLink(false, m.Participation, m.State)
+				return m, cmd
 			}
 		case "o":
 			if m.OfflineControls {
-				return m, app.EmitCreateShortLink(true, m.Participation, m.State)
+				m.PendingLink, cmd = app.EmitCreateShortLink(true, m.Participation, m.State)
+				return m, cmd
 			}
 		}
 	case tea.WindowSizeMsg:

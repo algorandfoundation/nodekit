@@ -124,6 +124,7 @@ func (m ViewModel) HandleMessage(msg tea.Msg) (ViewModel, tea.Cmd) {
 	// TODO: move to child components
 	case app.KeySelectedEvent:
 		m.Open = true
+		m.infoModal.PendingLink = 0
 		m.SetKey(msg.Key)
 		m.SetActive(msg.Active)
 		m.SetType(app.InfoModal)
@@ -136,6 +137,7 @@ func (m ViewModel) HandleMessage(msg tea.Msg) (ViewModel, tea.Cmd) {
 		// Handle close events
 		case app.OverlayEventClose:
 			m.Open = false
+			m.infoModal.PendingLink = 0
 			m.SetType(app.InfoModal)
 			m.generateModal.Reset("")
 		// Handle back navigation
@@ -147,6 +149,24 @@ func (m ViewModel) HandleMessage(msg tea.Msg) (ViewModel, tea.Cmd) {
 				m.SetType(app.InfoModal)
 			}
 		}
+
+	// A short link answer is shown only if the info modal is still open on
+	// the key and action it was asked for, and no newer request replaced it.
+	// Anything else is an answer the user walked away from, so drop it.
+	case app.ShortLinkMsg:
+		info := m.infoModal
+		if !m.Open || m.Type != app.InfoModal || msg.Request != info.PendingLink ||
+			info.Participation == nil || info.Participation.Id != msg.KeyID ||
+			info.OfflineControls != msg.Offline {
+			return m, nil
+		}
+		m.infoModal.PendingLink = 0
+		if msg.Err != nil {
+			m.exceptionModal, cmd = m.exceptionModal.HandleMessage(msg.Err)
+			return m, cmd
+		}
+		m.transactionModal, cmd = m.transactionModal.HandleMessage(msg.Link)
+		return m, cmd
 
 	// Change the current modal
 	case app.ModalType:
