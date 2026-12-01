@@ -209,7 +209,7 @@ func GetOnlineShortLink(http api.HttpPkgInterface, part OnlineShortLinkBody) (Sh
 	if err != nil {
 		return response, err
 	}
-	res, err := http.Post("http://b.nodekit.run/online", "application/json", bytes.NewReader(data))
+	res, err := http.Post("https://b.nodekit.run/online", "application/json", bytes.NewReader(data))
 	if err != nil {
 		return response, err
 	}
@@ -245,7 +245,7 @@ func GetOfflineShortLink(http api.HttpPkgInterface, offline OfflineShortLinkBody
 	if err != nil {
 		return response, err
 	}
-	res, err := http.Post("http://b.nodekit.run/offline", "applicaiton/json", bytes.NewReader(data))
+	res, err := http.Post("https://b.nodekit.run/offline", "application/json", bytes.NewReader(data))
 	if err != nil {
 		return response, err
 	}
