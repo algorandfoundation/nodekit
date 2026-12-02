@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/algorandfoundation/nodekit/api"
@@ -204,23 +206,7 @@ type OnlineShortLinkBody struct {
 // GetOnlineShortLink sends a POST request to create an online short link
 // and returns the response or an error if it occurs.
 func GetOnlineShortLink(http api.HttpPkgInterface, part OnlineShortLinkBody) (ShortLinkResponse, error) {
-	var response ShortLinkResponse
-	data, err := json.Marshal(part)
-	if err != nil {
-		return response, err
-	}
-	res, err := http.Post("http://b.nodekit.run/online", "application/json", bytes.NewReader(data))
-	if err != nil {
-		return response, err
-	}
-	defer res.Body.Close()
-
-	err = json.NewDecoder(res.Body).Decode(&response)
-	if err != nil {
-		return response, err
-	}
-
-	return response, nil
+	return postShortLink(http, "https://b.nodekit.run/online", part)
 }
 
 // ShortLinkResponse represents the response structure for a shortened link,
@@ -236,24 +222,41 @@ type OfflineShortLinkBody struct {
 	Network string `json:"network"`
 }
 
-// GetOfflineShortLink sends an OnlineShortLinkBody to create an offline short link and returns the corresponding response.
+// GetOfflineShortLink sends an OfflineShortLinkBody to create an offline short link and returns the corresponding response.
 // Uses the provided HttpPkgInterface for the POST request and handles JSON encoding/decoding of request and response.
-// Returns an OfflineShortLinkResponse on success or an error if the operation fails.
+// Returns a ShortLinkResponse on success or an error if the operation fails.
 func GetOfflineShortLink(http api.HttpPkgInterface, offline OfflineShortLinkBody) (ShortLinkResponse, error) {
+	return postShortLink(http, "https://b.nodekit.run/offline", offline)
+}
+
+// shortLinkID matches the ids the short link service hands out. The id ends
+// up inside a terminal hyperlink escape sequence, so anything else is refused.
+var shortLinkID = regexp.MustCompile(`^[A-Za-z0-9]{4,32}$`)
+
+// postShortLink posts body as JSON to the short link service at url and
+// returns the id it answers with. A non-200 answer, or an id that doesn't
+// look like one, is an error.
+func postShortLink(httpPkg api.HttpPkgInterface, url string, body any) (ShortLinkResponse, error) {
 	var response ShortLinkResponse
-	data, err := json.Marshal(offline)
+	data, err := json.Marshal(body)
 	if err != nil {
-		return response, err
+		return ShortLinkResponse{}, err
 	}
-	res, err := http.Post("http://b.nodekit.run/offline", "applicaiton/json", bytes.NewReader(data))
+	res, err := httpPkg.Post(url, "application/json", bytes.NewReader(data))
 	if err != nil {
-		return response, err
+		return ShortLinkResponse{}, err
 	}
 	defer res.Body.Close()
 
+	if res.StatusCode != http.StatusOK {
+		return ShortLinkResponse{}, fmt.Errorf("short link service answered %d", res.StatusCode)
+	}
 	err = json.NewDecoder(res.Body).Decode(&response)
 	if err != nil {
-		return response, err
+		return ShortLinkResponse{}, err
+	}
+	if !shortLinkID.MatchString(response.Id) {
+		return ShortLinkResponse{}, fmt.Errorf("short link service answered an invalid id %q", response.Id)
 	}
 
 	return response, nil
