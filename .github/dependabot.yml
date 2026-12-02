@@ -5,6 +5,14 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Wait a week after a release before proposing it.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
+    # Minor and patch updates come as one PR. Major updates come one per PR,
+    # so each can be reviewed on its own.
     groups:
       actions:
         patterns: ["*"]
+        update-types: [minor, patch]
