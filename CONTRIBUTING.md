@@ -126,4 +126,6 @@ oapi-codegen -config generate.yaml https://raw.githubusercontent.com/algorand/go
 # Submitting Changes
 
 This project follows [GitHub flow](https://githubflow.github.io/). 
-Create a fork and submit changes directly to the `main` branch.  
+Create a fork and open a pull request against the `main` branch.  
+
+Changes to `main` go through a pull request that needs a passing `build` check and an approval from someone other than the last pusher. There is no standing bypass, admins included. The only exception is the [emergency change procedure](.github/EMERGENCY_CHANGES.md), which repository admins follow when the normal flow can't work.
