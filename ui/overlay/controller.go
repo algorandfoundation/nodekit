@@ -122,6 +122,7 @@ func (m ViewModel) HandleMessage(msg tea.Msg) (ViewModel, tea.Cmd) {
 	// TODO: move to child components
 	case app.KeySelectedEvent:
 		m.Open = true
+		m.infoModal.PendingLink = 0
 		m.SetKey(msg.Key)
 		m.updateSuspended()
 		m.SetActive(msg.Active)
@@ -135,6 +136,7 @@ func (m ViewModel) HandleMessage(msg tea.Msg) (ViewModel, tea.Cmd) {
 		// Handle close events
 		case app.OverlayEventClose:
 			m.Open = false
+			m.infoModal.PendingLink = 0
 			m.SetType(app.InfoModal)
 			m.generateModal.Reset("")
 		// Handle back navigation
@@ -146,6 +148,29 @@ func (m ViewModel) HandleMessage(msg tea.Msg) (ViewModel, tea.Cmd) {
 				m.SetType(app.InfoModal)
 			}
 		}
+
+	// A short link answer is shown only if the info modal is still open on
+	// the key and action it was asked for, and no newer request replaced it.
+	// Anything else is an answer the user walked away from, so drop it.
+	case app.ShortLinkMsg:
+		info := m.infoModal
+		if !m.Open || m.Type != app.InfoModal || msg.Request != info.PendingLink ||
+			info.Participation == nil || info.Participation.Id != msg.KeyID ||
+			info.OfflineControls != msg.Offline {
+			return m, nil
+		}
+		m.infoModal.PendingLink = 0
+		// Switch modals here, in this update, instead of returning a
+		// show-modal command: that command's message could land after the
+		// user closed the overlay or picked another key, and reopen it.
+		if msg.Err != nil {
+			m.exceptionModal, _ = m.exceptionModal.HandleMessage(msg.Err)
+			m.SetType(app.ExceptionModal)
+			return m, nil
+		}
+		m.transactionModal, _ = m.transactionModal.HandleMessage(msg.Link)
+		m.SetType(app.TransactionModal)
+		return m, nil
 
 	// Change the current modal
 	case app.ModalType:

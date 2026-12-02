@@ -8,6 +8,7 @@ import (
 	"github.com/algorandfoundation/nodekit/internal/test"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -187,7 +188,7 @@ func (testOnlineShortner) Post(url string, bodyType string, body io.Reader) (res
 	responseBody := io.NopCloser(bytes.NewReader([]byte(onlineShortLinkResponseStr)))
 	return &http.Response{
 		Status:           "",
-		StatusCode:       0,
+		StatusCode:       200,
 		Proto:            "",
 		ProtoMajor:       0,
 		ProtoMinor:       0,
@@ -234,7 +235,7 @@ func (testOfflineShortner) Post(url string, bodyType string, body io.Reader) (re
 	responseBody := io.NopCloser(bytes.NewReader([]byte(offlineShortLinkResponseStr)))
 	return &http.Response{
 		Status:           "",
-		StatusCode:       0,
+		StatusCode:       200,
 		Proto:            "",
 		ProtoMajor:       0,
 		ProtoMinor:       0,
@@ -259,5 +260,41 @@ func Test_ToOfflineShortLink(t *testing.T) {
 	}
 	if link.Id != "D3O3GEG2UD2GW" {
 		t.Error("Link should be a known hash")
+	}
+}
+
+// stubShortner answers every POST with a fixed status and body.
+type stubShortner struct {
+	api.HttpPkgInterface
+	status int
+	body   string
+}
+
+func (s stubShortner) Post(url string, bodyType string, body io.Reader) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: s.status,
+		Body:       io.NopCloser(bytes.NewReader([]byte(s.body))),
+	}, nil
+}
+
+func Test_ShortLinkRejectsBadAnswers(t *testing.T) {
+	cases := map[string]stubShortner{
+		"error status": {status: 500, body: `{"error":"network is required"}`},
+		"error body":   {status: 200, body: `{"error":"network is required"}`},
+		"empty id":     {status: 200, body: `{"id":""}`},
+		"escape in id": {status: 200, body: `{"id":"ABCD\u0007\u001b]8;;https://evil.example\u0007"}`},
+		"path in id":   {status: 200, body: `{"id":"../evil"}`},
+		"id too long":  {status: 200, body: `{"id":"` + strings.Repeat("A", 33) + `"}`},
+		"not json":     {status: 200, body: `<html>`},
+	}
+	for name, stub := range cases {
+		t.Run(name, func(t *testing.T) {
+			if link, err := GetOfflineShortLink(stub, OfflineShortLinkBody{Account: "A", Network: "mainnet"}); err == nil {
+				t.Errorf("want an error, got link %q", link.Id)
+			}
+			if link, err := GetOnlineShortLink(stub, OnlineShortLinkBody{Account: "A", Network: "mainnet"}); err == nil {
+				t.Errorf("want an error, got link %q", link.Id)
+			}
+		})
 	}
 }
