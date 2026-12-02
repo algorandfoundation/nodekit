@@ -1,0 +1,10 @@
+version: 2
+updates:
+  # Workflows pin every action to a commit. This keeps those pins up to date.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

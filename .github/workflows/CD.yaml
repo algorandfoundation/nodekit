@@ -5,55 +5,131 @@ on:
     branches:
       - main
       - beta
+
+# Read-only by default. Only the release job gets write access.
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+# One release run at a time per branch. A later merge waits for the running
+# release, so it sees the new tag and picks the next version. Never cancel a
+# run that has started: that could leave a release without its files.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  # Work out the version once. The build jobs stamp it into the binaries and
+  # the release job tags it, so the two always match.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.semver.outputs.version }}
+      changelog: ${{ steps.semver.outputs.changelog }}
+    steps:
+      # Checked out only for the semantic-release config file, if there is one.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # This action downloads the semantic-release binary at run time, so it
+      # only ever gets a read-only token and never creates anything.
+      - uses: go-semantic-release/action@2e9dc4247a6004f8377781bef4cb9dad273a741f # v1.24.1
+        id: semver
+        with:
+          dry: true
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
   build:
+    needs: version
+    if: needs.version.outputs.version != ''
     runs-on: ubuntu-latest
     strategy:
       matrix:
         goos: [ linux, darwin ]
         goarch: [ amd64, arm64 ]
     steps:
-      - uses: actions/checkout@v4
-      - name: Install dependencies
-        run: go get .
-      - uses: go-semantic-release/action@v1
-        name: release
-        id: semver
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          dry: true
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Add version to env        
-        run: echo "VERSION=${{ steps.semver.outputs.version }}" >> $GITHUB_ENV
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          # Release builds start from a clean module cache, so a cache written
+          # by another workflow can't end up in a release.
+          cache: false
+      - name: Download modules
+        run: go mod download
       - name: Build
-        env: 
-          GOOS: ${{matrix.goos}}
-          GOARCH: ${{matrix.goarch}}
-          CGO_ENABLED: 0
-        run: go build -ldflags "-X main.version=${VERSION}" -o bin/nodekit-${{matrix.goarch}}-${{matrix.goos}} *.go
-      - uses: actions/upload-artifact@master
-        with:
-          name: nodekit-${{matrix.goarch}}-${{matrix.goos}}
-          path: bin/nodekit-${{matrix.goarch}}-${{matrix.goos}}
-  release:
-    needs: 
-      - build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: nodekit*
-          path: ./bin
-      - uses: go-semantic-release/action@v1
-        name: release
-        id: semver
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Upload Release
-        if: ${{ steps.semver.outputs.version != '' }}
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload v${{steps.semver.outputs.version}} bin/**/*
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+          VERSION: ${{ needs.version.outputs.version }}
+        run: go build -mod=readonly -trimpath -ldflags "-X main.version=${VERSION}" -o "bin/nodekit-${GOARCH}-${GOOS}" .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nodekit-${{ matrix.goarch }}-${{ matrix.goos }}
+          path: bin/nodekit-${{ matrix.goarch }}-${{ matrix.goos }}
+          if-no-files-found: error
+
+  # The release is created as a draft, gets all its files, and only then is
+  # published. "latest" never points at a release with missing files.
+  release:
+    needs: [ version, build ]
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_name == 'main' && 'release' || 'beta-release' }}
+    permissions:
+      contents: write     # create the release and upload its files
+      id-token: write     # sign the build provenance
+      attestations: write # store the build provenance
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: nodekit-*
+          path: bin
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: bin
+        run: |
+          sha256sum nodekit-* > SHA256SUMS
+          cat SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 4
+
+      - name: Build provenance
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: bin/SHA256SUMS
+
+      - name: Create draft release
+        env:
+          NOTES: ${{ needs.version.outputs.changelog }}
+        run: |
+          # A run that failed partway can leave a draft behind. Drafts have no
+          # tag yet, so removing one is safe.
+          for id in $(gh api "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id"); do
+            gh api -X DELETE "repos/$GH_REPO/releases/$id"
+          done
+          prerelease=()
+          [[ "$TAG" == *-* ]] && prerelease=(--prerelease)
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" --notes "$NOTES" "${prerelease[@]}"
+
+      - name: Upload files
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" bin/provenance.sigstore.json
+          gh release upload "$TAG" bin/nodekit-* bin/SHA256SUMS bin/provenance.sigstore.json
+
+      - name: Publish
+        run: |
+          # Publishing creates the tag. Prereleases never become "latest".
+          if [[ "$TAG" == *-* ]]; then
+            gh release edit "$TAG" --draft=false --latest=false
+          else
+            gh release edit "$TAG" --draft=false --latest
+          fi
