@@ -5,55 +5,207 @@ on:
     branches:
       - main
       - beta
+
+# Read-only by default. Only the release job gets write access.
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+# One release run at a time per branch. A later merge waits for the running
+# release, so it sees the new tag and picks the next version. Never cancel a
+# run that has started: that could leave a release without its files.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build:
+  # Work out the version once. The build jobs stamp it into the binaries and
+  # the release job tags it, so the two always match.
+  version:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.semver.outputs.version }}
+      changelog: ${{ steps.semver.outputs.changelog }}
+    steps:
+      # Checked out for beta's .semrelrc. main has no config file.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # semantic-release is downloaded unpinned at run time, so it runs as a
+      # plain step: unlike an action, a plain step gets no runtime token for
+      # uploading artifacts or writing caches. It only gets a read-only token,
+      # and runs in dry mode, so it never creates anything.
+      - name: Work out the next version
+        id: semver
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          semrel="$RUNNER_TEMP/semantic-release"
+          notes="$RUNNER_TEMP/notes.md"
+          curl -fsSL --proto '=https' -o "$semrel" https://registry.go-semantic-release.xyz/downloads/linux/amd64/semantic-release
+          chmod +x "$semrel"
+          rc=0
+          "$semrel" --dry --version-file --changelog "$notes" --token "$GITHUB_TOKEN" || rc=$?
+          # Exit codes 60-69 mean there is nothing to release (65 = no change).
+          if [ "$rc" -ge 60 ] && [ "$rc" -le 69 ]; then
+            echo "Nothing to release."
+            exit 0
+          fi
+          [ "$rc" -eq 0 ] || exit "$rc"
+          version=$(cat .version-unreleased)
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]] || {
+            echo "::error::semantic-release returned an invalid version: $version"
+            exit 1
+          }
+          eof="EOF_$(openssl rand -hex 16)"
+          {
+            echo "version=$version"
+            echo "changelog<<$eof"
+            cat "$notes"
+            echo
+            echo "$eof"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    if: needs.version.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       matrix:
         goos: [ linux, darwin ]
         goarch: [ amd64, arm64 ]
     steps:
-      - uses: actions/checkout@v4
-      - name: Install dependencies
-        run: go get .
-      - uses: go-semantic-release/action@v1
-        name: release
-        id: semver
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          dry: true
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Add version to env        
-        run: echo "VERSION=${{ steps.semver.outputs.version }}" >> $GITHUB_ENV
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          # Release builds start from a clean module cache, so a cache written
+          # by another workflow can't end up in a release.
+          cache: false
+      - name: Download modules
+        run: go mod download
       - name: Build
-        env: 
-          GOOS: ${{matrix.goos}}
-          GOARCH: ${{matrix.goarch}}
-          CGO_ENABLED: 0
-        run: go build -ldflags "-X main.version=${VERSION}" -o bin/nodekit-${{matrix.goarch}}-${{matrix.goos}} *.go
-      - uses: actions/upload-artifact@master
-        with:
-          name: nodekit-${{matrix.goarch}}-${{matrix.goos}}
-          path: bin/nodekit-${{matrix.goarch}}-${{matrix.goos}}
-  release:
-    needs: 
-      - build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: nodekit*
-          path: ./bin
-      - uses: go-semantic-release/action@v1
-        name: release
-        id: semver
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Upload Release
-        if: ${{ steps.semver.outputs.version != '' }}
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload v${{steps.semver.outputs.version}} bin/**/*
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+          VERSION: ${{ needs.version.outputs.version }}
+        run: go build -mod=readonly -trimpath -ldflags "-X main.version=${VERSION}" -o "bin/nodekit-${GOARCH}-${GOOS}" .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nodekit-${{ matrix.goarch }}-${{ matrix.goos }}
+          path: bin/nodekit-${{ matrix.goarch }}-${{ matrix.goos }}
+          if-no-files-found: error
+
+  # The release is created as a draft, gets all its files, and only then is
+  # published. "latest" never points at a release with missing files.
+  release:
+    needs: [ version, build ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ github.ref_name == 'main' && 'release' || 'beta-release' }}
+    permissions:
+      contents: write     # create the release and upload its files
+      id-token: write     # sign the build provenance
+      attestations: write # store the build provenance
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.version.outputs.version }}
+    steps:
+      # Download every artifact in the run, not a name pattern, so an
+      # unexpected extra artifact fails the check below instead of being able
+      # to replace a binary.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dl
+
+      - name: Collect binaries
+        run: |
+          expected="nodekit-amd64-darwin nodekit-amd64-linux nodekit-arm64-darwin nodekit-arm64-linux"
+          found=$(ls dl | LC_ALL=C sort | xargs)
+          if [ "$found" != "$expected" ]; then
+            echo "::error::Unexpected artifacts: $found"
+            exit 1
+          fi
+          mkdir bin
+          for name in $expected; do
+            if [ "$(ls "dl/$name")" != "$name" ]; then
+              echo "::error::Artifact $name doesn't contain exactly the file $name"
+              exit 1
+            fi
+            mv "dl/$name/$name" bin/
+          done
+
+      - name: Checksums
+        working-directory: bin
+        run: |
+          sha256sum nodekit-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Build provenance
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: bin/SHA256SUMS
+
+      - name: Create draft release
+        env:
+          NOTES: ${{ needs.version.outputs.changelog }}
+        run: |
+          if [ -z "$NOTES" ]; then
+            echo "::error::Release notes are empty"
+            exit 1
+          fi
+          # Tag creation isn't restricted yet, and a release can wait a long
+          # time for approval. Never publish onto a tag that already exists.
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" --silent 2>/dev/null; then
+            echo "::error::Tag $TAG already exists"
+            exit 1
+          fi
+          # A run that failed partway can leave a draft behind. Drafts have no
+          # tag yet, so removing one is safe.
+          ids=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id")
+          for id in $ids; do
+            gh api -X DELETE "repos/$GH_REPO/releases/$id"
+          done
+          prerelease=()
+          [[ "$TAG" == *-* ]] && prerelease=(--prerelease)
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" --notes "$NOTES" "${prerelease[@]}"
+
+      - name: Upload files
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" bin/provenance.sigstore.json
+          gh release upload "$TAG" bin/nodekit-* bin/SHA256SUMS bin/provenance.sigstore.json
+
+      - name: Publish
+        run: |
+          # Tag creation isn't restricted yet. If the tag appeared while the
+          # files were uploading, publishing would attach the release to it
+          # wherever it points, so check again right before publishing.
+          if sha=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha 2>"$RUNNER_TEMP/tag.err"); then
+            if [ "$sha" != "$GITHUB_SHA" ]; then
+              echo "::error::$TAG was created during the run and points at $sha, not at the built commit $GITHUB_SHA"
+              exit 1
+            fi
+          elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/tag.err"; then
+            cat "$RUNNER_TEMP/tag.err"
+            echo "::error::Couldn't check whether $TAG exists"
+            exit 1
+          fi
+          # Publishing creates the tag. Prereleases never become "latest".
+          if [[ "$TAG" == *-* ]]; then
+            gh release edit "$TAG" --draft=false --latest=false
+          else
+            gh release edit "$TAG" --draft=false --latest
+          fi
+          sha=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
+          if [ "$sha" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG points at $sha, not at the built commit $GITHUB_SHA"
+            exit 1
+          fi
