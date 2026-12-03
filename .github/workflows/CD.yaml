@@ -185,6 +185,19 @@ jobs:
 
       - name: Publish
         run: |
+          # Tag creation isn't restricted yet. If the tag appeared while the
+          # files were uploading, publishing would attach the release to it
+          # wherever it points, so check again right before publishing.
+          if sha=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha 2>"$RUNNER_TEMP/tag.err"); then
+            if [ "$sha" != "$GITHUB_SHA" ]; then
+              echo "::error::$TAG was created during the run and points at $sha, not at the built commit $GITHUB_SHA"
+              exit 1
+            fi
+          elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/tag.err"; then
+            cat "$RUNNER_TEMP/tag.err"
+            echo "::error::Couldn't check whether $TAG exists"
+            exit 1
+          fi
           # Publishing creates the tag. Prereleases never become "latest".
           if [[ "$TAG" == *-* ]]; then
             gh release edit "$TAG" --draft=false --latest=false
